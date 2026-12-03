@@ -1,21 +1,23 @@
-// Coral Bay Grand Prix — boot, game loop and screen flow.
+// Coral Bay Grand Prix (revision) — boot, game loop and screen flow.
 //
-// Screens: menu → countdown → racing → results, with a how-to overlay and
-// a pause. The race itself lives in the other modules; this file only
-// wires them together, steps the simulation, and decides what to draw.
-// A `?shot=` query selects a staged scene (howto / race / drift /
+// Screens: menu → countdown → racing → results, with a how-to overlay
+// and a pause. The race itself lives in the other modules; this file
+// only wires them together, steps the simulation, and decides what to
+// draw. A `?shot=` query selects a staged scene (race / start / drift /
 // finish) for screenshots: the scene is built from the same state the
 // live game uses, rendered by the same code, with no edits afterwards.
+// The cover shot is `race`: the final lap, all four cars straddling the
+// chequered finish line.
 
-import { TRACKS, PLAYER_CARS, RIVALS } from './track-data.js';
-import { buildTrackGeometry, pointAhead } from './track-geometry.js';
-import { makeCar, placeCarOnTrack, stepCar, speedKmh } from './car-physics.js';
-import { driveRival, gridSlots } from './rival-ai.js';
-import { makeParticles, puffSmoke, spraySparks, boostFlame, throwConfetti, stepParticles, drawParticles } from './particles.js';
-import { makeSoundEngine, startSound, updateSound, countdownBeep, boostWhoosh, lapChime, finishFanfare, toggleMute } from './sound-engine.js';
-import { makeRace, makeRacerBook, updateRacerProgress, computePositions, checkBoostPads, boostPadPositions, buildStandings, RACE_PHASES } from './race-state.js';
-import { makeInput, attachInput, readDrive, clickedIn, consumeJustPressed, anyClick } from './input-controls.js';
-import { VIEW_W, VIEW_H, buildTrackLayer, drawWorld, drawHud, drawCountdown, cameraFor } from './renderer.js';
+import { TRACKS, PLAYER_CARS, RIVALS } from './tracks.js';
+import { buildGeometry } from './geometry.js';
+import { makeCar, placeOnTrack, stepCar, speedKmh } from './physics.js';
+import { driveRival, gridSlots } from './rivals.js';
+import { makeEffects, puffSmoke, spraySparks, boostFlame, throwConfetti, stepEffects, drawEffects } from './effects.js';
+import { makeAudio, startAudio, updateAudio, countdownBeep, boostWhoosh, lapChime, finishFanfare, toggleMute } from './audio.js';
+import { makeRace, makeBook, updateProgress, computePositions, checkBoostPads, boostPadPositions, buildStandings, PHASES } from './race.js';
+import { makeInput, attachInput, readDrive, clickedIn, consumeJustPressed } from './controls.js';
+import { VIEW_W, VIEW_H, ZOOM, buildTrackLayer, drawWorld, drawHud, drawCountdown, cameraFor } from './render.js';
 import { drawMenu, drawHowto, drawPaused, drawResults, menuButtons, resultsButtons } from './screens.js';
 
 const canvas = document.getElementById('game');
@@ -39,8 +41,8 @@ const state = {
   padStates: [],
   cars: [], // {car, book, name, isPlayer}
   race: null,
-  particles: makeParticles(),
-  sound: makeSoundEngine(),
+  effects: makeEffects(),
+  audio: makeAudio(),
   input: makeInput(),
   countdownLeft: 0,
   lastCount: 4,
@@ -52,6 +54,19 @@ const state = {
 
 window.addEventListener('error', (e) => { state.errors.push(String(e.message || e.error)); });
 
+// Deterministic pseudo-random for staged smoke, so a re-capture of the
+// same shot stages the same trail.
+function seededRand(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 // --- race setup ------------------------------------------------------------
 
 function currentTrack() {
@@ -60,7 +75,7 @@ function currentTrack() {
 
 function setupTrack() {
   const track = currentTrack();
-  state.geo = buildTrackGeometry(track);
+  state.geo = buildGeometry(track);
   state.pads = boostPadPositions(state.geo, track);
   state.padStates = track.boostFractions.map(() => false);
   state.layer = buildTrackLayer(track, state.geo, state.pads);
@@ -76,8 +91,7 @@ function setupTrack() {
 }
 
 function setupCars() {
-  const track = currentTrack();
-  const slots = gridSlots(state.geo);
+  const slots = gridSlots();
   const start = state.geo.start;
   state.cars = [];
   const defs = [
@@ -90,15 +104,13 @@ function setupCars() {
     const car = makeCar(d.def, start.x, start.y, start.angle);
     car.label = d.name;
     car.wobblePhase = i * 2.1;
-    // Grid slots are fractions behind the line; place via progress offset.
     const slot = slots[i];
-    const target = ((slot.fraction % 1) + 1) % 1;
-    placeCarOnTrack(car, state.geo, target, slot.lateral);
-    state.cars.push({ car, book: makeRacerBook(), name: d.name, isPlayer: d.isPlayer });
+    placeOnTrack(car, state.geo, slot.fraction, slot.lateral);
+    state.cars.push({ car, book: makeBook(), name: d.name, isPlayer: d.isPlayer });
   });
-  state.race = makeRace(track, track.laps);
-  state.padStates = track.boostFractions.map(() => false);
-  state.particles.length = 0;
+  state.race = makeRace(currentTrack(), currentTrack().laps);
+  state.padStates = currentTrack().boostFractions.map(() => false);
+  state.effects.length = 0;
   state.driftRun = 0;
   state.driftShow = 0;
   state.boostMeter = 0;
@@ -106,7 +118,7 @@ function setupCars() {
 
 function startRace() {
   setupCars();
-  state.race.phase = RACE_PHASES.COUNTDOWN;
+  state.race.phase = PHASES.COUNTDOWN;
   state.screen = 'countdown';
   state.countdownLeft = 3.6;
   state.lastCount = 4;
@@ -117,11 +129,11 @@ function startRace() {
 
 function finishRace() {
   state.screen = 'finished';
-  state.race.phase = RACE_PHASES.FINISHED;
+  state.race.phase = PHASES.FINISHED;
   const player = state.cars.find((c) => c.isPlayer);
   computePositions(state.cars);
-  throwConfetti(state.particles, player.car.x, player.car.y);
-  finishFanfare(state.sound);
+  throwConfetti(state.effects, player.car.x, player.car.y);
+  finishFanfare(state.audio);
   statusEl.textContent = 'Race finished. You placed ' + player.book.position + ' of 4.';
 }
 
@@ -133,11 +145,11 @@ function updateCountdown(dt) {
   const shown = Math.ceil(state.countdownLeft);
   if (shown !== state.lastCount && shown >= 0 && shown <= 3) {
     state.lastCount = shown;
-    countdownBeep(state.sound, shown === 0);
+    countdownBeep(state.audio, shown === 0);
   }
   if (prev > 0 && state.countdownLeft <= 0) {
     state.screen = 'racing';
-    state.race.phase = RACE_PHASES.RACING;
+    state.race.phase = PHASES.RACING;
     state.race.raceTime = 0;
     state.race.lapStartTime = 0;
     state.race.message = 'GO! GO! GO!';
@@ -167,13 +179,13 @@ function updateRacing(dt, time) {
     else state.driftRun = 0;
   }
   if (player.drifting) {
-    puffSmoke(state.particles, player.x - Math.cos(player.angle) * 20, player.y - Math.sin(player.angle) * 20, player.angle, 1, '#c3ccd4');
+    puffSmoke(state.effects, player.x - Math.cos(player.angle) * 24, player.y - Math.sin(player.angle) * 24, player.angle, 1, '#c3ccd4');
   }
   if (player.scraping) {
-    spraySparks(state.particles, player.x, player.y, player.angle + Math.PI / 2);
+    spraySparks(state.effects, player.x, player.y, player.angle + Math.PI / 2);
   }
   if (player.boostTime > 0) {
-    boostFlame(state.particles, player.x, player.y, player.angle);
+    boostFlame(state.effects, player.x, player.y, player.angle);
   }
 
   // Rivals drive.
@@ -184,9 +196,9 @@ function updateRacing(dt, time) {
     const rev = stepCar(entry.car, rivalDrive, dt, state.geo, currentTrack().halfWidth);
     if (rev.driftPoints > 0) entry.book.totalDrift += rev.driftPoints;
     if (entry.car.drifting) {
-      puffSmoke(state.particles, entry.car.x - Math.cos(entry.car.angle) * 20, entry.car.y - Math.sin(entry.car.angle) * 20, entry.car.angle, 0.8, '#b9c4cd');
+      puffSmoke(state.effects, entry.car.x - Math.cos(entry.car.angle) * 24, entry.car.y - Math.sin(entry.car.angle) * 24, entry.car.angle, 0.8, '#b9c4cd');
     }
-    if (entry.car.scraping) spraySparks(state.particles, entry.car.x, entry.car.y, entry.car.angle);
+    if (entry.car.scraping) spraySparks(state.effects, entry.car.x, entry.car.y, entry.car.angle);
   }
 
   // Boost pads (player only — rivals run their own pace).
@@ -195,7 +207,7 @@ function updateRacing(dt, time) {
     player.boostTime = 1.35;
     player.boostCooldown = 2.5;
     player.speed = Math.min(player.speed + 130, player.def.topSpeed * 1.3);
-    boostWhoosh(state.sound);
+    boostWhoosh(state.audio);
     race.message = 'BOOST PAD!';
     race.messageTime = 0.9;
   }
@@ -203,11 +215,11 @@ function updateRacing(dt, time) {
   // Laps, positions, finish.
   for (const entry of state.cars) {
     if (entry.book.finished) continue;
-    updateRacerProgress(race, entry.book, entry.car, state.geo,
+    updateProgress(race, entry.book, entry.car, state.geo,
       (lap) => {
         if (entry.isPlayer) {
-          lapChime(state.sound);
-          race.message = lap > race.totalLaps ? '' : (lap === race.totalLaps ? 'FINAL LAP!' : 'LAP ' + lap);
+          lapChime(state.audio);
+          race.message = lap === race.totalLaps ? 'FINAL LAP!' : 'LAP ' + lap;
           race.messageTime = 1.6;
           statusEl.textContent = 'Lap ' + Math.min(lap, race.totalLaps) + ' of ' + race.totalLaps + '.';
         }
@@ -217,11 +229,9 @@ function updateRacing(dt, time) {
       });
   }
   computePositions(state.cars);
-  // If every rival finished and the player is still out there, the race
-  // still ends only when the player crosses the line — as it should.
 
-  stepParticles(state.particles, dt);
-  updateSound(state.sound, player.speed, player.drifting, player.scraping, true);
+  stepEffects(state.effects, dt);
+  updateAudio(state.audio, player.speed, player.drifting, player.scraping, true);
 
   // Screen-reader status, sparingly.
   if (Math.floor(race.raceTime * 2) !== Math.floor((race.raceTime - dt) * 2)) {
@@ -243,16 +253,17 @@ function drawFrame(time) {
   }
   const player = state.cars.find((c) => c.isPlayer);
   const camera = cameraFor(player.car);
-  drawWorld(ctx, state.layer, state.cars, state.particles, camera, currentTrack().night);
+  drawWorld(ctx, state.layer, state.cars, camera, currentTrack().night);
+  drawEffects(ctx, state.effects, camera, ZOOM, VIEW_W, VIEW_H);
   // Floating drift feedback above the player's car.
-  if (state.driftShow > 0 && state.driftRun > 0) {
+  if (state.driftShow > 0 && state.driftRun > 0 && state.screen !== 'finished') {
     ctx.save();
-    ctx.translate(player.car.x - camera.x, player.car.y - camera.y - 58);
-    ctx.font = 'bold 22px Arial, sans-serif';
+    ctx.translate((player.car.x - camera.x) * ZOOM, (player.car.y - camera.y) * ZOOM - 98);
+    ctx.font = 'bold 24px Arial, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ff9d2e';
     ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 5;
     ctx.strokeText('DRIFT +' + state.driftRun, 0, 0);
     ctx.fillText('DRIFT +' + state.driftRun, 0, 0);
     ctx.restore();
@@ -268,10 +279,10 @@ function drawFrame(time) {
     return;
   }
   if (state.screen === 'finished') {
+    // Confetti was drawn with the effects above, BEFORE this panel, so
+    // it never obscures the standings table.
     const standings = buildStandings(state.cars);
     drawResults(ctx, standings, state.race, 'YOU');
-    // Confetti falls in front of the results panel, around the winner.
-    drawParticles(ctx, state.particles, cameraFor(player.car));
   }
 }
 
@@ -288,11 +299,11 @@ function handleMenuKeys(pressed) {
   }
   if (pressed.has('howto')) state.screen = 'howto';
   if (pressed.has('confirm')) startRace();
-  if (pressed.has('mute')) toggleMute(state.sound);
+  if (pressed.has('mute')) toggleMute(state.audio);
 }
 
 function handleMenuClicks() {
-  const buttons = menuButtons(state);
+  const buttons = menuButtons();
   for (const b of buttons) {
     if (clickedIn(state.input, b.x, b.y, b.w, b.h)) {
       if (b.id.startsWith('car:')) {
@@ -333,72 +344,91 @@ function handleFinished(pressed) {
 
 // --- screenshot presets ----------------------------------------------------
 // Staged scenes for screenshots: same state, same renderer, no edits.
-// Positions are set on the track so rivals sit close to the player and
-// the frame reads as a race, not a parade.
+// The cover (`race`) puts all four cars straddling the chequered line on
+// the final lap, so the first screenshot by name shows track, cars, lap
+// counter, speed readout and a finish line that means something.
 
 function stageScene(name) {
-  const track = currentTrack();
-  if (name === 'howto') {
-    state.screen = 'howto';
+  if (name === 'start') {
+    setupCars();
+    state.screen = 'countdown';
+    state.race.phase = PHASES.COUNTDOWN;
+    state.countdownLeft = 2.4;
+    state.lastCount = 4;
+    state.race.message = 'GET READY…';
+    state.race.messageTime = 99;
     window.__shotReady = true;
     return;
   }
   setupCars();
   const player = state.cars.find((c) => c.isPlayer);
   const setPace = (entry, fraction, lateral, kmh) => {
-    placeCarOnTrack(entry.car, state.geo, fraction, lateral);
+    placeOnTrack(entry.car, state.geo, fraction, lateral);
     entry.car.speed = kmh / 0.375;
     entry.car.vx = Math.cos(entry.car.angle) * entry.car.speed;
     entry.car.vy = Math.sin(entry.car.angle) * entry.car.speed;
-    entry.book.lap = 2;
+    entry.book.lap = 3;
     entry.book.checkpoints = [true, true, true];
     entry.book.prevFrac = fraction;
   };
   if (name === 'race') {
     state.screen = 'racing';
-    state.race.phase = RACE_PHASES.RACING;
-    state.race.raceTime = 62.4;
-    state.race.lapStartTime = 4.1;
-    state.race.bestLap = 58.3;
-    state.race.message = 'LAP 2 — RIVALS ALL AROUND';
+    state.race.phase = PHASES.RACING;
+    state.race.raceTime = 178.6;
+    state.race.lapStartTime = 120.7;
+    state.race.bestLap = 57.9;
+    state.race.message = 'FINAL LAP — PHOTO FINISH!';
     state.race.messageTime = 99;
-    setPace(player, 0.578, -6, 184);
-    setPace(state.cars[0], 0.592, -30, 188);
-    setPace(state.cars[1], 0.564, 26, 181);
-    setPace(state.cars[2], 0.600, 8, 190);
+    setPace(player, 0.962, 48, 196);
+    setPace(state.cars[0], 0.994, -48, 198);
+    setPace(state.cars[1], 0.946, -48, 192);
+    setPace(state.cars[2], 0.978, 48, 200);
+    // Zig-zag across the road, a car length apart along it: the pack
+    // stays nose-to-tail for the photo finish, but every car keeps its
+    // own patch of asphalt and no name pill covers another car.
     player.book.totalDrift = 640;
     state.boostMeter = 0.7;
     computePositions(state.cars);
   } else if (name === 'drift') {
     state.screen = 'racing';
-    state.race.phase = RACE_PHASES.RACING;
+    state.race.phase = PHASES.RACING;
     state.race.raceTime = 96.8;
     state.race.lapStartTime = 40.2;
-    state.race.bestLap = 58.3;
+    state.race.bestLap = 57.9;
     state.race.message = 'DRIFT THE HAIRPIN!';
     state.race.messageTime = 99;
-    // Hairpin approach on the Coral Bay loop.
-    setPace(player, 0.542, 16, 142);
+    // Hairpin entry on the Coral Bay loop (apex near fraction 0.31).
+    // Rivals are spread well clear of the player's smoke trail: one
+    // ahead on the inside, one at the apex, one held back on the far
+    // side, so the drift smoke never hides a rival car.
+    setPace(player, 0.268, 8, 148);
     player.car.drifting = true;
     player.car.driftTime = 0.9;
-    player.car.angle += 0.42;
+    player.car.angle += 0.5;
     state.driftRun = 240;
     state.driftShow = 99;
     player.book.totalDrift = 890;
-    setPace(state.cars[0], 0.556, -28, 150);
-    setPace(state.cars[1], 0.530, 30, 138);
-    setPace(state.cars[2], 0.564, 2, 152);
-    for (let i = 0; i < 26; i++) {
-      puffSmoke(state.particles,
-        player.car.x - Math.cos(player.car.angle) * (18 + i * 2.2),
-        player.car.y - Math.sin(player.car.angle) * (18 + i * 2.2) + (i % 3 - 1) * 10,
-        player.car.angle, 1.2, '#c3ccd4');
+    setPace(state.cars[0], 0.298, -32, 152);
+    setPace(state.cars[1], 0.236, 34, 140);
+    setPace(state.cars[2], 0.306, 18, 154);
+    const rnd = seededRand(20261203);
+    for (let i = 0; i < 24; i++) {
+      const back = 34 + i * 3.4;
+      state.effects.push({
+        kind: 'smoke',
+        x: player.car.x - Math.cos(player.car.angle) * back + (rnd() - 0.5) * 26,
+        y: player.car.y - Math.sin(player.car.angle) * back + (rnd() - 0.5) * 26,
+        vx: 0, vy: 0,
+        life: rnd() * 0.4,
+        max: 0.85,
+        size: 10 + rnd() * 14,
+        color: '#c3ccd4',
+      });
     }
-    state.particles.forEach((p) => { p.life = Math.random() * 0.4; });
     computePositions(state.cars);
   } else if (name === 'finish') {
     state.screen = 'finished';
-    state.race.phase = RACE_PHASES.FINISHED;
+    state.race.phase = PHASES.FINISHED;
     state.race.raceTime = 185.2;
     state.race.bestLap = 57.9;
     const times = [185.2, 186.8, 188.1, 191.4];
@@ -410,15 +440,16 @@ function stageScene(name) {
       entry.book.lapTimes = lapSets[i];
       entry.book.totalDrift = [640, 410, 520, 380][i];
     });
-    // Player wins: reorder finish times so YOU is first.
+    // Player wins: reorder finish times so YOU is first, by a nose.
     const order = [state.cars[3], state.cars[0], state.cars[1], state.cars[2]];
     order.forEach((entry, i) => {
       entry.book.position = i + 1;
       entry.book.finishTime = times[i];
     });
     const p = state.cars[3];
-    throwConfetti(state.particles, p.car.x, p.car.y);
-    state.particles.forEach((pt) => { pt.life = Math.random() * 0.8; });
+    throwConfetti(state.effects, p.car.x, p.car.y);
+    const rnd = seededRand(77);
+    state.effects.forEach((pt) => { pt.life = rnd() * 0.8; });
   }
   window.__shotReady = true;
 }
@@ -427,7 +458,7 @@ function stageScene(name) {
 
 setupTrack();
 setupCars();
-attachInput(state.input, canvas, () => startSound(state.sound));
+attachInput(state.input, canvas, () => startAudio(state.audio));
 
 if (SHOT) stageScene(SHOT);
 
@@ -449,21 +480,21 @@ function frame(now) {
     handleHowto(pressed);
   } else if (state.screen === 'countdown') {
     if (pressed.has('pause')) { state.prevScreen = 'countdown'; state.screen = 'paused'; }
-    updateCountdown(dt);
+    else if (!frozen) updateCountdown(dt);
   } else if (state.screen === 'racing') {
-    if (pressed.has('pause')) { state.screen = 'paused'; updateSound(state.sound, 0, false, false, false); }
+    if (pressed.has('pause')) { state.screen = 'paused'; updateAudio(state.audio, 0, false, false, false); }
     else if (pressed.has('restart')) startRace();
-    else if (pressed.has('mute')) toggleMute(state.sound);
+    else if (pressed.has('mute')) toggleMute(state.audio);
     else if (!frozen) updateRacing(dt, elapsed);
   } else if (state.screen === 'paused') {
     if (pressed.has('pause') || pressed.has('confirm')) {
       state.screen = state.prevScreen === 'countdown' ? 'countdown' : 'racing';
       state.prevScreen = 'menu';
     } else if (pressed.has('restart')) startRace();
-    else if (pressed.has('mute')) toggleMute(state.sound);
+    else if (pressed.has('mute')) toggleMute(state.audio);
   } else if (state.screen === 'finished') {
     handleFinished(pressed);
-    if (!frozen) stepParticles(state.particles, dt);
+    if (!frozen) stepEffects(state.effects, dt);
   }
   drawFrame(elapsed);
   requestAnimationFrame(frame);
@@ -482,7 +513,7 @@ window.__game = {
   get geo() { return state.geo; },
   placePlayer(fraction, lateral, kmh) {
     const p = state.cars.find((c) => c.isPlayer);
-    placeCarOnTrack(p.car, state.geo, fraction, lateral);
+    placeOnTrack(p.car, state.geo, fraction, lateral);
     p.car.speed = (kmh || 0) / 0.375;
     p.car.vx = Math.cos(p.car.angle) * p.car.speed;
     p.car.vy = Math.sin(p.car.angle) * p.car.speed;

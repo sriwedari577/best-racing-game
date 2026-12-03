@@ -1,20 +1,24 @@
 // Menu, how-to, pause and results screens. All drawn on the same
 // canvas as the race, so a screenshot of any screen is unmistakably a
-// screenshot of this game: the track map on the menu is the real circuit,
-// drawn from the same geometry the race drives on.
+// screenshot of this game: the track shape on the menu is the real
+// circuit, drawn from the same geometry the race drives on.
+//
+// The how-to screen stays in the game (menu flow, H key) but is never
+// the cover: the cover is a race shot. The results screen draws its
+// table panel solid and opaque, and the caller draws confetti BEFORE
+// the panel, so falling confetti never obscures the standings.
 
-import { VIEW_W, VIEW_H, drawMinimap } from './renderer.js';
-import { formatTime, positionWord } from './race-state.js';
-import { PLAYER_CARS, TRACKS } from './track-data.js';
+import { VIEW_W, VIEW_H, drawMinimap } from './render.js';
+import { formatTime, positionWord } from './race.js';
+import { PLAYER_CARS, TRACKS } from './tracks.js';
 
 const FONT = '"Arial Black", "Helvetica Neue", Arial, sans-serif';
 const BODY = 'Arial, Helvetica, sans-serif';
 
 // Clickable rectangles the menu returns so main.js can hit-test clicks.
 // Each entry: {id, x, y, w, h}.
-export function menuButtons(state) {
+export function menuButtons() {
   const buttons = [];
-  // Car cards.
   PLAYER_CARS.forEach((car, i) => {
     buttons.push({ id: 'car:' + car.id, x: 60 + i * 272, y: 452, w: 252, h: 118 });
   });
@@ -25,7 +29,6 @@ export function menuButtons(state) {
 }
 
 export function drawMenu(ctx, geo, cars, state) {
-  // Backdrop: the track layer dimmed, so the circuit shape shows through.
   ctx.fillStyle = '#0e1a24';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   if (state.backdrop) {
@@ -35,7 +38,6 @@ export function drawMenu(ctx, geo, cars, state) {
     ctx.fillStyle = 'rgba(10, 20, 30, 0.55)';
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   }
-  // Title block.
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffd94d';
   ctx.font = '64px ' + FONT;
@@ -78,13 +80,18 @@ export function drawMenu(ctx, geo, cars, state) {
     ctx.beginPath(); ctx.roundRect(x, 452, 252, 118, 12); ctx.fill();
     ctx.strokeStyle = selected ? '#ffd94d' : 'rgba(255,255,255,0.3)';
     ctx.lineWidth = selected ? 3 : 1.5; ctx.stroke();
-    // Car swatch: a top-down silhouette in the car's colour.
+    // Car swatch: a top-down silhouette in the car's colour, with number.
     ctx.save();
     ctx.translate(x + 126, 488);
     ctx.fillStyle = car.color;
     ctx.beginPath(); ctx.ellipse(0, 0, 52, 15, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = car.trim;
     ctx.fillRect(-46, -3, 92, 6);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14px ' + BODY;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(car.number), 0, 0);
     ctx.fillStyle = '#151515';
     ctx.fillRect(-32, -19, 14, 7); ctx.fillRect(-32, 12, 14, 7);
     ctx.fillRect(18, -19, 14, 7); ctx.fillRect(18, 12, 14, 7);
@@ -113,17 +120,17 @@ export function drawMenu(ctx, geo, cars, state) {
   // Minimap preview, top-right, over the dimmed backdrop.
   drawMinimap(ctx, geo, cars, 980, 30, 250, 180);
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 }
 
 export function drawHowto(ctx) {
-  ctx.fillStyle = 'rgba(8, 14, 22, 0.94)';
+  ctx.fillStyle = 'rgba(8, 14, 22, 0.96)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffd94d';
   ctx.font = '48px ' + FONT;
   ctx.fillText('HOW TO PLAY', 70, 100);
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 24px ' + BODY;
   const lines = [
     ['THE RACE', '3 laps around the circuit against VEX, MOSS and ROOK. First across the line wins.'],
     ['THE TRACK', 'Follow the asphalt. Grass and sand slow you down; the red-white kerbs mark the edge.'],
@@ -143,7 +150,7 @@ export function drawHowto(ctx) {
     }
     ctx.fillStyle = '#ffffff';
     ctx.font = '21px ' + BODY;
-    ctx.fillText(body, head ? 220 : 220, y);
+    ctx.fillText(body, 220, y);
     y += 46;
   }
   // Finish-line legend: a chequered strip drawn as it appears in-game.
@@ -181,9 +188,7 @@ export function drawPaused(ctx) {
 }
 
 export function drawResults(ctx, standings, race, playerName) {
-  // The full-screen dim stays translucent (the race behind it is meant
-  // to read faintly); only the table panel above is solid.
-  ctx.fillStyle = 'rgba(8, 14, 22, 0.80)';
+  ctx.fillStyle = 'rgba(8, 14, 22, 0.82)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   const playerRow = standings.find((s) => s.isPlayer);
   ctx.textAlign = 'center';
