@@ -1,6 +1,6 @@
-/* Coral Bay Grand Prix — page shell. The game itself is drawn on the
-   canvas; this sheet only centres it, scales it to the window, and keeps
-   the help line and the screen-reader status out of the way. */
+/* Coral Bay Grand Prix (revision) — page shell. The game is drawn on
+   the canvas; this sheet only centres it, scales it to the window, and
+   keeps the help line and the screen-reader status out of the way. */
 
 * { box-sizing: border-box; }
 
