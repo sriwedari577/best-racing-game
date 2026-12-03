@@ -1,12 +1,12 @@
-// Coral Bay Grand Prix — the hand-in program for the best-racing-game
-// bounty (Node 22, standard library only). The game itself is plain
-// static files under game/ (game/index.html plus its ES modules, no
-// library and no network request), and the screenshots under
-// screenshots/ are real renders of that game in a browser, the first by
-// name being the cover. This program copies both trees beside this file
-// into the output directory and writes output/dossier.json with the
-// vendored make.fun library, so the scorer can rebuild the same dossier
-// byte for byte from the same files.
+// Coral Bay Grand Prix (revision) — the hand-in program for the
+// best-racing-game bounty (Node 22, standard library only). The game is
+// plain static files under game/ (index.html plus ES modules, no library
+// and no network request), and the screenshots under screenshots/ are
+// real renders of that game in a browser, the first by name being the
+// cover — a race shot straddling the chequered finish line. This program
+// copies both trees beside this file into the output directory and
+// writes output/dossier.json with the vendored make.fun library, so the
+// scorer can rebuild the same dossier byte for byte from the same files.
 //
 // Run it locally the way the grader runs it, with MAKEFUN_OUTPUT_DIR
 // standing in for /output:
@@ -136,4 +136,4 @@ try {
   throw err;
 }
 writeFileSync(join(OUT_DIR, 'dossier.json'), dossierBytes);
-console.log('Coral Bay Grand Prix handed in: ' + gameCopied + ' game files, ' + shotsCopied + ' screenshots, dossier.json ' + dossierBytes.length + ' bytes.');
+console.log('Coral Bay Grand Prix (revision) handed in: ' + gameCopied + ' game files, ' + shotsCopied + ' screenshots, dossier.json ' + dossierBytes.length + ' bytes.');

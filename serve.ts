@@ -1,8 +1,10 @@
-// Coral Bay Grand Prix — local development server (Node 22, standard
-// library only). Serves game/ on http://localhost:8080 so the entry can
-// be played and screenshot in desktop Chrome with no build step. It
-// refuses every path outside game/ and sends the MIME types a browser
-// game needs; it is a convenience for development, not a public server.
+// A tiny static server for game/ (Node 22, standard library only), so
+// the entry can be played locally without a build step:
+//   node serve.ts
+// then open http://localhost:8080 in desktop Chrome. It sends the MIME
+// types a browser game needs, refuses any path outside game/, and does
+// nothing else clever: a development convenience, not a web server.
+
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -23,9 +25,11 @@ const MIME = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -60,5 +64,5 @@ createServer((request, response) => {
   });
   createReadStream(file).pipe(response);
 }).listen(port, '127.0.0.1', () => {
-  console.log('Coral Bay Grand Prix is on http://localhost:' + port);
+  console.log(`game/ is on http://localhost:${port}`);
 });
